@@ -1,0 +1,101 @@
+name: Build & Release QRPay by AnRu APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Locate & Extract Project ZIP
+        run: |
+          ZIP_FILE="QRPay_by_AnRu_Android_Project.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          fi
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "Error: QRPay_by_AnRu_Android_Project.zip not found in repository root."
+            exit 1
+          fi
+          echo "Extracting $ZIP_FILE into ./build_project..."
+          rm -rf build_project
+          mkdir -p build_project
+          unzip -q "$ZIP_FILE" -d build_project
+
+          # Auto-detect Gradle project root (handles flat or nested folder inside ZIP)
+          GRADLE_ROOT=$(dirname "$(find build_project -maxdepth 3 -name 'settings.gradle.kts' | head -n 1)")
+          if [ -z "$GRADLE_ROOT" ]; then
+            echo "Error: settings.gradle.kts not found after unzip."
+            exit 1
+          fi
+          echo "GRADLE_ROOT=$GRADLE_ROOT" >> $GITHUB_ENV
+          echo "Detected Gradle root: $GRADLE_ROOT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Self-Signed Release Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$GITHUB_WORKSPACE/qrpay-release.jks" \
+            -storepass "qrpay1234" \
+            -keypass "qrpay1234" \
+            -alias "qrpay" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=QRPay by AnRu, OU=Mobile, O=AnRu, L=India, S=UP, C=IN"
+
+      - name: Build Signed Release & Debug APKs
+        working-directory: ${{ env.GRADLE_ROOT }}
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/qrpay-release.jks
+          KEYSTORE_PASSWORD: qrpay1234
+          KEY_ALIAS: qrpay
+          KEY_PASSWORD: qrpay1234
+        run: |
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare Release APK Files
+        run: |
+          mkdir -p dist_apks
+          cp "${{ env.GRADLE_ROOT }}/app/build/outputs/apk/release/app-release.apk" "dist_apks/QRPay-by-AnRu-v1.0.apk"
+          cp "${{ env.GRADLE_ROOT }}/app/build/outputs/apk/debug/app-debug.apk" "dist_apks/QRPay-by-AnRu-v1.0-debug.apk"
+          ls -lh dist_apks/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QRPay-by-AnRu-APKs
+          path: dist_apks/*.apk
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: QRPay by AnRu v1.0 (Build #${{ github.run_number }})
+          body: |
+            Automated 100% offline Android APK build for **QRPay by AnRu**.
+            - **Install this file on your phone:** `QRPay-by-AnRu-v1.0.apk`
+            - Package: `com.anru.qrpay`
+          files: |
+            dist_apks/QRPay-by-AnRu-v1.0.apk
+            dist_apks/QRPay-by-AnRu-v1.0-debug.apk
